@@ -621,13 +621,28 @@ impl<'a, B: BitmapSlice> VolatileSlice<'a, B> {
     /// );
     /// ```
     pub fn copy_to_volatile_slice<S: BitmapSlice>(&self, slice: VolatileSlice<S>) {
+        let count = min(self.size, slice.size);
+        let (src, dst) = (self.addr as usize, slice.addr as usize);
+        if let (Some(src_mmap), Some(dst_mmap)) = (self.mmap, slice.mmap) {
+            // Overlapping parts of one lazily mapped region get separate mappings below, so
+            // `copy` couldn't tell that they overlap. Copy through a buffer instead.
+            if std::ptr::eq(src_mmap, dst_mmap) && src < dst + count && dst < src + count {
+                let mut buf = vec![0u8; count];
+                self.subslice(0, count).unwrap().copy_to(&mut buf);
+                slice.subslice(0, count).unwrap().copy_from(&buf);
+                return;
+            }
+        }
+
+        let src_guard = PtrGuard::read(self.mmap, self.addr, count);
+        let dst_guard = PtrGuardMut::write(slice.mmap, slice.addr, count);
         // SAFETY: Safe because the pointers are range-checked when the slices
-        // are created, and they never escape the VolatileSlices.
+        // are created, they never escape the VolatileSlices, and the guards keep
+        // `count` bytes of both mapped until the copy is done.
         // FIXME: ... however, is it really okay to mix non-volatile
         // operations such as copy with read_volatile and write_volatile?
         unsafe {
-            let count = min(self.size, slice.size);
-            copy(self.addr, slice.addr, count);
+            copy(src_guard.as_ptr(), dst_guard.as_ptr(), count);
             slice.bitmap.mark_dirty(0, count);
         }
     }
@@ -1250,15 +1265,7 @@ where
     /// }
     /// ```
     pub fn copy_to_volatile_slice<S: BitmapSlice>(&self, slice: VolatileSlice<S>) {
-        // SAFETY: Safe because the pointers are range-checked when the slices
-        // are created, and they never escape the VolatileSlices.
-        // FIXME: ... however, is it really okay to mix non-volatile
-        // operations such as copy with read_volatile and write_volatile?
-        unsafe {
-            let count = min(self.len() * self.element_size(), slice.size);
-            copy(self.addr, slice.addr, count);
-            slice.bitmap.mark_dirty(0, count);
-        }
+        self.to_slice().copy_to_volatile_slice(slice)
     }
 
     /// Copies as many elements of type `T` as possible from `buf` to this slice.
