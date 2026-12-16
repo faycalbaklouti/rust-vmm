@@ -200,10 +200,11 @@ pub trait VolatileMemory {
     ///
     /// # Errors
     ///
-    /// If the resulting pointer is not aligned, this method will return an
-    /// [`Error`](enum.Error.html).
+    /// If the resulting pointer is not aligned, or the memory is only mapped for the duration
+    /// of each access, this method will return an [`Error`](enum.Error.html).
     unsafe fn aligned_as_ref<T: ByteValued>(&self, offset: usize) -> Result<&T> {
         let slice = self.get_slice(offset, size_of::<T>())?;
+        slice.check_permanently_mapped()?;
         slice.check_alignment(align_of::<T>())?;
 
         assert_eq!(
@@ -233,13 +234,14 @@ pub trait VolatileMemory {
     ///
     /// # Errors
     ///
-    /// If the resulting pointer is not aligned, this method will return an
-    /// [`Error`](enum.Error.html).
+    /// If the resulting pointer is not aligned, or the memory is only mapped for the duration
+    /// of each access, this method will return an [`Error`](enum.Error.html).
     // the function is unsafe, and the conversion is safe if following the safety
     // instrutions above
     #[allow(clippy::mut_from_ref)]
     unsafe fn aligned_as_mut<T: ByteValued>(&self, offset: usize) -> Result<&mut T> {
         let slice = self.get_slice(offset, size_of::<T>())?;
+        slice.check_permanently_mapped()?;
         slice.check_alignment(align_of::<T>())?;
 
         assert_eq!(
@@ -265,10 +267,11 @@ pub trait VolatileMemory {
     ///
     /// # Errors
     ///
-    /// If the resulting pointer is not aligned, this method will return an
-    /// [`Error`](enum.Error.html).
+    /// If the resulting pointer is not aligned, or the memory is only mapped for the duration
+    /// of each access, this method will return an [`Error`](enum.Error.html).
     fn get_atomic_ref<T: AtomicInteger>(&self, offset: usize) -> Result<&T> {
         let slice = self.get_slice(offset, size_of::<T>())?;
+        slice.check_permanently_mapped()?;
         slice.check_alignment(align_of::<T>())?;
 
         assert_eq!(
@@ -709,6 +712,16 @@ impl<'a, B: BitmapSlice> VolatileSlice<'a, B> {
         }
         Ok(())
     }
+
+    /// Checks that a reference to this slice's memory can't outlive its mapping.
+    ///
+    /// Lazy Xen grant mappings are only mapped while a `PtrGuard` is held.
+    fn check_permanently_mapped(&self) -> Result<()> {
+        if self.mmap.is_some() {
+            return Err(Error::IOError(io::ErrorKind::Unsupported.into()));
+        }
+        Ok(())
+    }
 }
 
 impl<B: BitmapSlice> Bytes<usize> for VolatileSlice<'_, B> {
@@ -864,15 +877,25 @@ impl<B: BitmapSlice> Bytes<usize> for VolatileSlice<'_, B> {
     }
 
     fn store<T: AtomicAccess>(&self, val: T, addr: usize, order: Ordering) -> Result<()> {
-        self.get_atomic_ref::<T::A>(addr).map(|r| {
-            r.store(val.into(), order);
-            self.bitmap.mark_dirty(addr, size_of::<T>())
-        })
+        let slice = self.get_slice(addr, size_of::<T::A>())?;
+        slice.check_alignment(align_of::<T::A>())?;
+        let guard = slice.ptr_guard_mut();
+        // SAFETY: The slice is in bounds and aligned for `T::A`, and the guard keeps it mapped
+        // until the store is done.
+        unsafe { &*(guard.as_ptr() as *const T::A) }.store(val.into(), order);
+        self.bitmap.mark_dirty(addr, size_of::<T>());
+        Ok(())
     }
 
     fn load<T: AtomicAccess>(&self, addr: usize, order: Ordering) -> Result<T> {
-        self.get_atomic_ref::<T::A>(addr)
-            .map(|r| r.load(order).into())
+        let slice = self.get_slice(addr, size_of::<T::A>())?;
+        slice.check_alignment(align_of::<T::A>())?;
+        let guard = slice.ptr_guard();
+        // SAFETY: The slice is in bounds and aligned for `T::A`, and the guard keeps it mapped
+        // until the load is done.
+        Ok(unsafe { &*(guard.as_ptr() as *const T::A) }
+            .load(order)
+            .into())
     }
 }
 
