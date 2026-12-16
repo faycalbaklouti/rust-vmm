@@ -519,7 +519,7 @@ impl<'a, B: BitmapSlice> VolatileSlice<'a, B> {
         // the lifetime is the same as the original slice.
         unsafe {
             Ok(VolatileSlice::with_bitmap(
-                self.addr.add(offset),
+                self.addr.wrapping_add(offset),
                 count,
                 self.bitmap.slice_at(offset),
                 self.mmap,
@@ -547,7 +547,7 @@ impl<'a, B: BitmapSlice> VolatileSlice<'a, B> {
         // memory of the original slice.
         unsafe {
             Ok(VolatileSlice::with_bitmap(
-                self.addr.add(count),
+                self.addr.wrapping_add(count),
                 new_size,
                 self.bitmap.slice_at(count),
                 self.mmap,
@@ -1156,7 +1156,7 @@ where
         unsafe {
             // byteofs must fit in an isize as it was checked in get_array_ref.
             let byteofs = (self.element_size() * index) as isize;
-            let ptr = self.addr.offset(byteofs);
+            let ptr = self.addr.wrapping_offset(byteofs);
             VolatileRef::with_bitmap(ptr, self.bitmap.slice_at(byteofs as usize), self.mmap)
         }
     }

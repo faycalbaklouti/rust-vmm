@@ -389,7 +389,7 @@ impl<B: Bitmap> VolatileMemory for MmapRegion<B> {
             // ever hand out volatile accessors.
             unsafe {
                 VolatileSlice::with_bitmap(
-                    self.as_ptr().add(offset),
+                    self.as_ptr().wrapping_add(offset),
                     count,
                     self.bitmap.slice_at(offset),
                     mmap_info,
