@@ -13,7 +13,7 @@ use std::fs::File;
 use std::os::fd::RawFd;
 use std::{
     io, mem::size_of, os::fd::OwnedFd, os::raw::c_ulong, os::unix::io::AsRawFd,
-    os::unix::io::FromRawFd, ptr::null_mut, result, sync::Arc,
+    os::unix::io::FromRawFd, ptr::null_mut, ptr::NonNull, result, sync::Arc,
 };
 use vmm_sys_util::eventfd::EventFd;
 
@@ -1157,6 +1157,8 @@ impl MmapXen {
         len: usize,
     ) -> MmapXenSlice {
         match mmap_xen {
+            // mmap() rejects a zero length, and an empty access needs no pages.
+            Some(_) if len == 0 => MmapXenSlice::raw(NonNull::dangling().as_ptr()),
             Some(mmap_xen) => mmap_xen.mmap.mmap_slice(addr, prot, len).unwrap(),
             None => MmapXenSlice::raw(addr),
         }
